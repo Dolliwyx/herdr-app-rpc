@@ -196,7 +196,7 @@ export class Bridge {
     if (signature === this.statusSignature) return this.statusWrites;
     this.statusSignature = signature;
     const text = JSON.stringify({ ...record, updatedAt: Date.now() }, null, 2) + '\n';
-    this.statusWrites = this.statusWrites.catch(() => {}).then(async () => {
+    const write = this.statusWrites.catch(() => {}).then(async () => {
       await fs.mkdir(this.runtimeDirectory, { recursive: true });
       const temporary = path.join(this.runtimeDirectory, `.status-${process.pid}.tmp`);
       await fs.writeFile(temporary, text);
@@ -210,8 +210,12 @@ export class Bridge {
           await delay(10 * (attempt + 1));
         }
       }
+    }).catch((error) => {
+      if (this.statusWrites === write) this.statusSignature = undefined;
+      throw error;
     });
-    return this.statusWrites;
+    this.statusWrites = write;
+    return write;
   }
 
   async tick() {

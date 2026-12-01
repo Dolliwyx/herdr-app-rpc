@@ -89,6 +89,23 @@ async function fixture(t, options = {}, handleCommand) {
   return { directory, runtimeDirectory, bridge, commands, handshakes, pongs, sockets, config, snapshot, status, socketPath };
 }
 
+test('status retries the same record after a failed write and deduplicates successful writes', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rpc-status-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const bridge = new Bridge(path.join(root, 'mods/discord-rpc'));
+  const temporary = path.join(bridge.runtimeDirectory, `.status-${process.pid}.tmp`);
+  const destination = path.join(bridge.runtimeDirectory, '.status.json');
+  await fs.mkdir(temporary, { recursive: true });
+  await assert.rejects(bridge.status());
+  await fs.rmdir(temporary);
+  await bridge.status();
+  const text = await fs.readFile(destination, 'utf8');
+  assert.equal(JSON.parse(text).state, 'starting');
+  await fs.unlink(destination);
+  await bridge.status();
+  await assert.rejects(fs.access(destination), { code: 'ENOENT' });
+});
+
 test('collector failures clear acknowledged activity and surface the state error', async t => {
   const f = await fixture(t);
   await waitFor(() => f.bridge.state === 'published');
