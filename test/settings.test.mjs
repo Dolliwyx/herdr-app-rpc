@@ -13,6 +13,7 @@ function runtime(value = initial, overrides = {}) {
   const tasks = [], writes = [], elements = new Map();
   let disk = value === null ? null : typeof value === "string" ? value : JSON.stringify(value);
   let closed = 0;
+  const sharedValues = new Map();
   function element(id) {
     const data = { nodeChildren: [], nodeId: id };
     let proxy;
@@ -57,6 +58,7 @@ function runtime(value = initial, overrides = {}) {
     appHome: () => "/app", props: () => ({ overlay: "settings" }), closeOverlay: () => closed++,
     agents: () => [], terminals: () => [], panes: () => [], spaces: () => [{ id: "s", name: "client-acme", active: true }],
     focused: () => ({ space: "s" }), theme: () => ({}),
+    shared: key => sharedValues.get(key), setShared: (key, value) => sharedValues.set(key, value),
     readTextFile: async path => path.endsWith("/config.json") ? disk : null,
     writeTextFile: async (path, next, expected) => {
       if (disk !== expected) throw new Error("stale snapshot");
@@ -66,6 +68,7 @@ function runtime(value = initial, overrides = {}) {
     buildActivity, DEFAULT_DETAILS, DEFAULT_STATE, isPrivate, parseConfig, VARIABLES,
     exec: () => assert.fail("settings must not launch commands without a pane action"),
     run: () => assert.fail("settings must not run commands without a pane action"),
+    herdr: { checking: overrides.checking },
     ...overrides,
   });
   const settings = new Class();
@@ -169,6 +172,7 @@ test("pane recovery creates a zero-width explicit host without saving or discard
   const commands = [], focus = [];
   const r = runtime(initial, {
     focused: () => ({ space: "s", pane: "original" }),
+    panes: () => [{ mod: "discord-rpc", pane: "inert" }],
     exec: async (program, args) => {
       commands.push([program, args[1], JSON.parse(args[2])]);
       return { code: 0, stdout: JSON.stringify(args[1] === "pane.split" ? { pane: "new-rpc" } : { ok: true }) };
@@ -200,7 +204,8 @@ test("pane recovery creates a zero-width explicit host without saving or discard
 test("pane recovery reuses an existing pane even when its heartbeat is stale", async () => {
   const commands = [];
   const r = runtime(initial, {
-    panes: () => [{ mod: "discord-rpc", pane: "existing" }],
+    panes: () => [{ mod: "discord-rpc", pane: "inert" }, { mod: "discord-rpc", pane: "existing" }],
+    shared: () => "existing",
     run: (...args) => commands.push(plain(args)),
   });
   r.settings.init({}, r.cx);
@@ -212,6 +217,43 @@ test("pane recovery reuses an existing pane even when its heartbeat is stale", a
   assert.deepEqual(commands, [["pane.focus", { pane: "existing" }]]);
   assert.equal(r.writes.length, 0);
   assert.match(r.settings.notice, /No new pane/);
+});
+
+for (const closed of [true, false, undefined]) {
+  test(`heartbeat with null activity and closed=${closed} distinguishes host shutdown`, async () => {
+    const r = runtime(initial, {
+      readTextFile: async path => path.endsWith("/config.json") ? JSON.stringify(initial)
+        : path.endsWith("/.presence.json") ? JSON.stringify({ version: 1, updatedAt: Date.now(), activity: null, closed }) : null,
+    });
+    r.settings.init({}, r.cx);
+    await r.drain();
+    assert.equal(r.settings.hostLive, closed !== true);
+  });
+}
+
+test("pane recovery clears busy even when restoring focus throws", async () => {
+  const r = runtime(initial, {
+    focused: () => ({ pane: "original" }),
+    exec: async () => ({ code: 0, stdout: '{"pane":"new-rpc"}' }),
+    run: () => { throw new Error("anchor disappeared"); },
+  });
+  r.settings.init({}, r.cx);
+  await r.drain();
+  r.settings.createPane(r.cx);
+  await r.drain();
+  assert.equal(r.settings.creatingPane, false);
+  assert.match(r.settings.error, /Could not restore focus/);
+});
+
+test("validation cannot save or create a pane", async () => {
+  const r = runtime(initial, { checking: () => true, focused: () => ({ pane: "original" }) });
+  r.settings.init({}, r.cx);
+  await r.drain();
+  r.settings.createPane(r.cx);
+  r.settings.save(r.cx);
+  await r.drain();
+  assert.equal(r.writes.length, 0);
+  assert.equal(r.settings.creatingPane, undefined);
 });
 
 test("pane recovery requires a tab pane instead of splitting an unrelated terminal", async () => {

@@ -43,7 +43,8 @@ async function fixture(t, options = {}, handleCommand) {
   };
   const snapshot = async (value, updatedAt = Date.now()) => {
     const temporary = path.join(runtimeDirectory, '.presence-next.json');
-    await fs.writeFile(temporary, JSON.stringify({ version: 1, updatedAt, activity: value }));
+    const configSource = await fs.readFile(path.join(directory, 'config.json'), 'utf8');
+    await fs.writeFile(temporary, JSON.stringify({ version: 1, updatedAt, activity: value, configSource }));
     await fs.rename(temporary, path.join(runtimeDirectory, '.presence.json'));
   };
   const status = async () => {
@@ -166,6 +167,20 @@ test('pause clears immediately despite publish throttle and never repeats an ack
   assert.equal(f.commands.length, 2);
 });
 
+test('changed privacy rules clear old snapshots and prevent replay after reconnect', async t => {
+  const f = await fixture(t);
+  await waitFor(() => f.bridge.state === 'published');
+  await f.config({ clientId: CLIENT_ID, privatePatterns: ['workspace'] });
+  await waitFor(() => f.bridge.activity === null && f.commands.some(c => c.args.activity === null));
+  const before = f.commands.length;
+  for (const socket of f.sockets) socket.destroy();
+  await waitFor(() => f.handshakes.length >= 2 && f.bridge.connection);
+  await delay(80);
+  assert.equal(f.commands.length, before);
+  await f.snapshot(activity('Private workspace'));
+  await waitFor(() => f.bridge.activity?.details === 'Private workspace');
+});
+
 test('updates coalesce to the newest snapshot and unchanged activity does not republish', async (t) => {
   const f = await fixture(t, { publishMs: 300 });
   assert.equal(new Bridge(f.directory).options.publishMs, 1000);
@@ -204,6 +219,7 @@ test('elapsed time uses epoch milliseconds and survives activity changes, reconn
   await waitFor(() => f.bridge.state === 'paused' && f.bridge.activity === null);
   assert.equal(f.commands.at(-1).args.activity, null);
   await f.config({ clientId: CLIENT_ID, enabled: true });
+  await f.snapshot(changed);
   await waitFor(() => f.bridge.state === 'published');
   assert.equal(f.commands.at(-1).args.activity.timestamps.start, start);
 });

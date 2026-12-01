@@ -19,11 +19,12 @@ function runtime(overrides = {}) {
     console: { log() {} }, appHome: () => "/app",
     Date: class extends Date { static now() { return now; } },
     agents: () => [], spaces: () => [], terminals: () => [], panes: () => [], focused: () => null,
-    props: () => ({ presenceHost: true }),
+    props: () => ({ presenceHost: true }), shared: () => null, setShared() {},
     readTextFile: async path => path.endsWith("/config.json") ? config : null,
     writeTextFile: async (...args) => writes.push(args),
     exec: async (...args) => { calls.push(args); return { code: 0 }; },
     buildActivity, DEFAULT_STATE, parseConfig,
+    herdr: { checking: overrides.checking },
     ...overrides,
   });
   const cx = { notify() {}, timer: { every(...args) { timers.push(args); } }, spawn(body) { const task = body(cx); tasks.push(task); return task; } };
@@ -107,10 +108,12 @@ test("pane host coalesces concurrent flushes and renews its heartbeat outside mo
 });
 
 test("live changes during an in-flight pane write are not lost", async () => {
-  let release;
+  let release, started;
   const gate = new Promise(resolve => { release = resolve; });
-  const r = runtime({ writeTextFile: async () => gate });
+  const ready = new Promise(resolve => { started = resolve; });
+  const r = runtime({ writeTextFile: async () => { started(); return gate; } });
   r.mod.init({}, r.cx);
+  await ready;
   r.mod.render();
   release();
   await Promise.all(r.tasks);
@@ -138,6 +141,50 @@ test("an unrendered pane timer reads fresh agent state instead of retaining the 
   await Promise.all(r.tasks);
   assert.equal(JSON.parse(r.writes.at(-1)[1]).activity.state, "Codex · 0/1 agents active");
 });
+
+test("validation never starts a host or installs its timer", async () => {
+  const r = runtime({ checking: () => true });
+  r.mod.init({}, r.cx);
+  await r.mod.close();
+  assert.equal(r.tasks.length + r.timers.length + r.writes.length + r.calls.length, 0);
+});
+
+for (const change of ["focus", "privacy", "pause", "rename"]) {
+  test(`branch lookup cannot publish stale ${change}`, async () => {
+    let release, started;
+    const gate = new Promise(resolve => { release = resolve; });
+    const ready = new Promise(resolve => { started = resolve; });
+    let config = { clientId: "123456789012345678", privatePatterns: ["Secret"] };
+    let focus = { space: "s", terminal: "t", cwd: "/repo" };
+    let name = "Public";
+    const r = runtime({
+      focused: () => focus,
+      spaces: () => [{ id: "s", name, active: true }],
+      readTextFile: async path => path.endsWith("/config.json") ? JSON.stringify(config) : null,
+      exec: async command => {
+        if (command === "git") { started(); await gate; return { code: 0, stdout: "branch" }; }
+        return { code: 0 };
+      },
+    });
+    r.mod.init({}, r.cx);
+    await ready;
+    if (change === "focus") focus = { ...focus, terminal: "other" };
+    if (change === "privacy") config = { ...config, privatePatterns: ["Public"] };
+    if (change === "pause") config = { ...config, enabled: false };
+    if (change === "rename") name = "Secret";
+    release();
+    await Promise.all(r.tasks);
+    if (change !== "rename") {
+      assert.equal(r.writes.length, 0);
+      r.tick();
+      await Promise.all(r.tasks);
+    }
+    const activity = JSON.parse(r.writes[0][1]).activity;
+    if (change === "privacy" || change === "rename") assert.equal(activity.details, "Private workspace");
+    else if (change === "pause") assert.equal(activity, null);
+    else assert.ok(activity);
+  });
+}
 
 test("invalid pane configuration writes null rather than retaining old presence", async () => {
   const r = runtime({ readTextFile: async path => path.endsWith("/config.json") ? '{"clientId":"123456789012345678","privatePatterns":"broken"}' : null });
@@ -264,6 +311,7 @@ test("closing a pane clears once and stops subsequent timer writes", async () =>
   await Promise.all(r.tasks);
   await r.mod.close();
   assert.equal(JSON.parse(r.writes.at(-1)[1]).activity, null);
+  assert.equal(JSON.parse(r.writes.at(-1)[1]).closed, true);
   const count = r.writes.length;
   r.advance(10001);
   r.tick();

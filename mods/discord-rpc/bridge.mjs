@@ -159,10 +159,14 @@ function validateActivity(activity) {
   return result;
 }
 
-async function readJson(file) {
+async function readText(file) {
   const text = await fs.readFile(file, 'utf8');
   if (text.length > MAX_FRAME) throw new Error(`${path.basename(file)} exceeds 1 MiB`);
-  return JSON.parse(text);
+  return text;
+}
+
+async function readJson(file) {
+  return JSON.parse(await readText(file));
 }
 
 export class Bridge {
@@ -245,9 +249,10 @@ export class Bridge {
           return;
         }
       }
-      let config;
+      let config, configSource;
       try {
-        config = await readJson(path.join(this.directory, 'config.json'));
+        configSource = await readText(path.join(this.directory, 'config.json'));
+        config = JSON.parse(configSource);
         if (this.stopping) return;
         if (!/^\d{17,20}$/.test(config.clientId) || typeof config.clientId !== 'string') throw new Error('clientId must be a 17–20 digit string');
         if (config.enabled !== undefined && typeof config.enabled !== 'boolean') throw new Error('enabled must be a boolean');
@@ -255,7 +260,7 @@ export class Bridge {
         failure = `Invalid config.json: ${error.message}`;
       }
       if (this.stopping) return;
-      this.desired = failure || config.enabled === false ? null : snapshot.activity;
+      this.desired = failure || config.enabled === false || snapshot.configSource !== configSource ? null : snapshot.activity;
       if (this.desired !== null) this.desired.timestamps = { start: this.startedAt };
       this.desiredState = failure ? 'error' : config.enabled === false ? 'paused' : this.desired === null ? 'idle' : 'pending';
       this.desiredError = failure ?? null;
@@ -309,7 +314,7 @@ export class Bridge {
             this.nextConnectAt = Date.now() + this.options.reconnectMs;
             this.status().catch(() => {});
           });
-          this.publish();
+          // Wait for the next tick to validate the snapshot against current config before publishing.
           return;
         } catch (error) {
           failure = error;
@@ -351,7 +356,6 @@ export class Bridge {
       this.error = this.desiredError;
       this.state = operation.activity === null ? this.desiredState : JSON.stringify(this.desired) === operation.key ? 'published' : 'pending';
       this.status().catch(() => {});
-      this.publish();
     }).catch((error) => {
       if (this.stopping || this.connection !== connection || this.pending !== operation) return;
       this.pending = null;

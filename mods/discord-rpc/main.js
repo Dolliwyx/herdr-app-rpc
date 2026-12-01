@@ -1,6 +1,7 @@
 import { View, div, svg } from "gpui-kit";
 import { Button } from "gpui-base";
-import { agents, appHome, exec, focused, openOverlay, panes, props, readTextFile, spaces, terminals, theme, writeTextFile } from "herdr";
+import { agents, appHome, exec, focused, openOverlay, panes, props, readTextFile, setShared, shared, spaces, terminals, theme, writeTextFile } from "herdr";
+import * as herdr from "herdr";
 import { buildActivity, DEFAULT_STATE, parseConfig } from "./presence.js";
 import Settings from "./settings.js";
 
@@ -16,7 +17,7 @@ export default class DiscordRpc extends View {
       return;
     }
     // Only the explicitly installed tab pane owns presence; old layout blocks stay inert.
-    if (props()?.presenceHost !== true) return;
+    if (props()?.presenceHost !== true || (typeof herdr !== "undefined" && herdr.checking?.())) return;
     this.host = true;
     // shortcut: one host pane per app home; add owner leases before supporting multiple windows.
     this.directory = appHome() + "/mods/discord-rpc";
@@ -38,16 +39,17 @@ export default class DiscordRpc extends View {
   }
 
   async branch(data) {
+    if (typeof herdr !== "undefined" && herdr.checking?.()) return null;
     const address = data.focus?.shown ?? data.focus?.terminal;
     const pane = data.panes.find(p => p.terminal === address);
-    const cwd = pane?.cwd ?? data.focus?.cwd;
+    const cwd = pane?.cwd ?? (data.focus?.shown && data.focus.shown !== data.focus.terminal ? null : data.focus?.cwd);
     if (!address || pane?.branch || !cwd) return pane?.branch;
     const on = address.includes("/") ? address.split("/")[0] : null;
     const key = JSON.stringify([on, cwd]);
     if (this.branchLookup?.key === key && Date.now() - this.branchLookup.at < 10000) return this.branchLookup.value;
     let value = null;
     try {
-      const result = await exec("git", ["branch", "--show-current"], { cwd, on });
+      const result = await exec("git", ["branch", "--show-current"], { cwd, on, timeout: 2000 });
       if (result.code === 0) value = result.stdout.trim() || null;
     } catch (error) {
       this.report(error);
@@ -81,19 +83,38 @@ export default class DiscordRpc extends View {
       try {
         let activity = null;
         let failure = null;
+        let branch = null, config;
+        const configPath = this.directory + "/config.json";
+        const path = this.runtimeDirectory + "/.presence.json";
+        let source;
+        try { source = await readTextFile(configPath); }
+        catch (error) { failure = String(error); this.report(error); }
+        const snapshot = () => ({ agents: agents(), spaces: spaces(), terminals: terminals(), panes: panes(), focus: focused() });
+        const focusKey = data => {
+          const f = data.focus;
+          const pane = data.panes.find(p => p.terminal === (f?.shown ?? f?.terminal));
+          return JSON.stringify([f?.space, f?.tab, f?.pane, f?.shown, f?.terminal, f?.cwd, pane?.cwd, pane?.branch]);
+        };
+        const data = snapshot();
+        const key = focusKey(data);
         try {
-          const config = parseConfig(await readTextFile(this.directory + "/config.json"));
-          const data = { agents: agents(), spaces: spaces(), terminals: terminals(), panes: panes(), focus: focused() };
-          const branch = config.enabled === false ? null : await this.branch(data);
-          activity = buildActivity(data, this.stateConfig(config), branch);
+          if (!failure) config = parseConfig(source);
+          if (config && config.enabled !== false) branch = await this.branch(data);
         } catch (error) {
           failure = String(error);
           this.report(error);
         }
-        const path = this.runtimeDirectory + "/.presence.json";
         const previous = await readTextFile(path);
+        if (source !== undefined && await readTextFile(configPath).catch(() => undefined) !== source) return;
         if (this.closing) return;
-        await writeTextFile(path, JSON.stringify({ version: 1, updatedAt: Date.now(), activity, error: failure }), previous);
+        const current = snapshot();
+        if (focusKey(current) !== key) return;
+        // Use fresh model data so renames and ownership changes also update privacy.
+        if (config) {
+          try { activity = buildActivity(current, this.stateConfig(config), branch); }
+          catch (error) { failure = String(error); this.report(error); }
+        }
+        await writeTextFile(path, JSON.stringify({ version: 1, updatedAt: Date.now(), activity, error: failure, configSource: source }), previous);
         if (this.closing) return;
         const result = await exec("node", [this.directory + "/bridge.mjs", "--start", this.directory]);
         if (result.code !== 0) throw new Error(result.stderr || "Could not start Discord helper");
@@ -115,7 +136,7 @@ export default class DiscordRpc extends View {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const previous = await readTextFile(path);
-        await writeTextFile(path, JSON.stringify({ version: 1, updatedAt: Date.now(), activity: null }), previous);
+        await writeTextFile(path, JSON.stringify({ version: 1, updatedAt: Date.now(), activity: null, closed: true }), previous);
         return;
       } catch (error) {
         if (attempt === 2) this.report(error);
@@ -146,10 +167,13 @@ export default class DiscordRpc extends View {
         .px(12).h(30).rounded(6).bg(t.raised).text_color(t.foreground).cursor_pointer()
         .hover(el => el.bg(t.hover)).focus(el => el.border_1().border_color(t.accent))
         .on_click((_event, cx) => {
-          const pane = panes().find(pane => pane.mod === "discord-rpc")?.pane;
+          const candidates = panes().filter(pane => pane.mod === "discord-rpc");
+          const pane = candidates.find(pane => pane.pane === shared("discord-rpc.hostPane"))?.pane
+            ?? (candidates.length === 1 ? candidates[0].pane : null);
           cx.spawn(async cx => {
             try {
               if (!pane) throw new Error("RPC pane not found");
+              setShared("discord-rpc.hostPane", pane);
               const result = await exec("herdr-app", ["do", "layout.resize", JSON.stringify({ id: pane, px: 0 })]);
               if (result.code !== 0) throw new Error(result.stderr || "Herdr could not resize the pane");
               this.collapseError = "";

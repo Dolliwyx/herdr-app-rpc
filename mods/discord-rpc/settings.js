@@ -1,6 +1,7 @@
 import { View, div, image } from "gpui-kit";
 import { Button, Checkbox, Input, InputState, h_flex, v_flex } from "gpui-base";
-import { agents, appHome, closeOverlay, exec, focused, panes, props, readTextFile, run, spaces, terminals, theme, writeTextFile } from "herdr";
+import { agents, appHome, closeOverlay, exec, focused, panes, props, readTextFile, run, setShared, shared, spaces, terminals, theme, writeTextFile } from "herdr";
+import * as herdr from "herdr";
 import { buildActivity, DEFAULT_DETAILS, DEFAULT_STATE, isPrivate, parseConfig, VARIABLES } from "./presence.js";
 
 const DEFAULT_CONFIG = { clientId: "1529832902387302510", enabled: true, privatePatterns: [], largeImageKey: "herdr", showHarnessIcon: true };
@@ -89,9 +90,10 @@ export default class Settings extends View {
       try {
         const source = await readTextFile(this.runtimeDirectory + "/.status.json");
         this.status = source ? JSON.parse(source) : null;
-        const heartbeat = await readTextFile(this.runtimeDirectory + "/.presence.json");
-        const at = heartbeat ? JSON.parse(heartbeat).updatedAt : 0;
-        this.hostLive = Number.isSafeInteger(at) && Date.now() - at < 45000 && Date.now() >= at;
+        const sourceHeartbeat = await readTextFile(this.runtimeDirectory + "/.presence.json");
+        const heartbeat = sourceHeartbeat ? JSON.parse(sourceHeartbeat) : null;
+        const at = heartbeat?.updatedAt;
+        this.hostLive = Number.isSafeInteger(at) && heartbeat.closed !== true && Date.now() - at < 45000 && Date.now() >= at;
       } catch {
         this.status = null;
         this.hostLive = false;
@@ -104,10 +106,18 @@ export default class Settings extends View {
     });
   }
 
+  hostPane() {
+    const candidates = panes().filter(pane => pane.mod === "discord-rpc");
+    // PaneInfo does not expose the props used to install a mod pane.
+    return candidates.find(pane => pane.pane === shared("discord-rpc.hostPane"))
+      ?? (this.hostLive && candidates.length === 1 ? candidates[0] : null);
+  }
+
   createPane(cx) {
-    if (this.creatingPane || this.saving || this.loading) return;
-    const existing = panes().find(pane => pane.mod === "discord-rpc");
+    if (this.creatingPane || this.saving || this.loading || herdr.checking?.()) return;
+    const existing = this.hostPane();
     if (existing) {
+      setShared("discord-rpc.hostPane", existing.pane);
       run("pane.focus", { pane: existing.pane });
       this.error = "";
       this.notice = "Existing RPC pane selected. No new pane was created.";
@@ -132,13 +142,18 @@ export default class Settings extends View {
         const { pane } = JSON.parse(result.stdout);
         if (typeof pane !== "string" || !pane) throw new Error("Herdr did not return the new pane ID");
         created = true;
+        setShared("discord-rpc.hostPane", pane);
         const resized = await exec("herdr-app", ["do", "layout.resize", JSON.stringify({ id: pane, px: 0 })]);
         if (resized.code !== 0) throw new Error(resized.stderr || "Herdr could not resize the pane");
         this.notice = "Invisible RPC pane created. Keep its tab; visit it once after reopening Herdr.";
       } catch (error) {
         this.error = `${created ? "RPC pane created, but could not make it invisible" : "Could not create RPC pane"}: ${String(error)}`;
       } finally {
-        if (created) run("pane.focus", { pane: anchor });
+        try {
+          if (created) run("pane.focus", { pane: anchor });
+        } catch (error) {
+          this.error = [this.error, `Could not restore focus: ${String(error)}`].filter(Boolean).join(". ");
+        }
         this.creatingPane = false;
         this.refreshStatus(cx);
         cx.notify();
@@ -174,6 +189,7 @@ export default class Settings extends View {
   }
 
   persist(config, cx, close) {
+    if (herdr.checking?.()) return;
     this.saving = true;
     this.error = "";
     const source = JSON.stringify(config, null, 2) + "\n";
@@ -266,7 +282,7 @@ export default class Settings extends View {
   render() {
     const t = theme();
     const busy = Boolean(this.saving || this.loading || this.creatingPane);
-    const paneExists = panes().some(pane => pane.mod === "discord-rpc");
+    const paneExists = Boolean(this.hostPane());
     let config, error, preview;
     if (this.loaded) {
       try {
