@@ -15,7 +15,7 @@ $version = & $node --version
 if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v(\d+)\.' -or [int]$Matches[1] -lt 20) {
     throw 'Windows Node.js 20 or newer is required.'
 }
-foreach ($file in @('main.js', 'bridge.mjs', 'config.example.json')) {
+foreach ($file in @('main.js', 'bridge.mjs', 'config.example.json', 'mod.json', 'presence.js', 'settings.js', 'discord.svg')) {
     if (-not (Test-Path -LiteralPath (Join-Path $source $file) -PathType Leaf)) {
         throw "Missing source file: $file. Run the installer from a complete checkout."
     }
