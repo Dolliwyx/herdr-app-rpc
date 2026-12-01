@@ -9,6 +9,10 @@ const HARNESSES = {
   cursor: ["Cursor", "cursor"],
   "cursor-agent": ["Cursor", "cursor"],
   copilot: ["GitHub Copilot", "copilot"],
+  goose: ["Goose"],
+  omp: ["oh-my-pi"],
+  pig: ["PiG"],
+  "dsh-tui": ["dsh-tui"],
 };
 
 const text = (value, limit = 128) => Array.from(String(value ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim()).slice(0, limit).join("");
@@ -88,8 +92,10 @@ export function isPrivate(name, patterns) {
 }
 
 function harness(agent) {
-  const known = HARNESSES[agent.app || agent.program?.key];
-  return { name: known?.[0] ?? text(agent.app || agent.program?.name || "Agent"), icon: known?.[1] };
+  const app = agent.app || agent.report?.app;
+  const key = app || agent.program?.key;
+  const known = Object.hasOwn(HARNESSES, key) ? HARNESSES[key] : undefined;
+  return { name: known?.[0] ?? text(app || agent.program?.name || "Agent"), icon: known?.[1] };
 }
 
 export function buildActivity(data, config, branchFallback) {
@@ -98,25 +104,48 @@ export function buildActivity(data, config, branchFallback) {
   if (!space) return null;
 
   const terminals = new Map(data.terminals.map(t => [t.address, t]));
-  const roots = data.agents.filter(a => {
-    const terminal = terminals.get(a.address);
-    return terminal?.state === "live" && !terminal.parent;
-  });
+  const agents = new Map(data.agents.map(a => [a.address, a]));
+  for (const terminal of data.terminals) {
+    if (terminal.state === "live" && terminal.status && !agents.has(terminal.address)) agents.set(terminal.address, terminal);
+  }
+  const liveAgents = new Set([...agents.keys()].filter(address => terminals.get(address)?.state === "live"));
+  const ancestors = address => {
+    const seen = new Set([address]);
+    const result = [];
+    let parent = terminals.get(address)?.parent;
+    while (parent && !seen.has(parent)) {
+      seen.add(parent);
+      result.push(parent);
+      parent = terminals.get(parent)?.parent;
+    }
+    return result;
+  };
+  const roots = [...liveAgents].filter(address => !ancestors(address).some(parent => liveAgents.has(parent))).map(address => agents.get(address));
   const working = roots.filter(a => a.status === "working").length;
   const address = data.focus?.shown ?? data.focus?.terminal;
-  const focusedAgent = data.agents.find(a => a.address === address);
-  const harnesses = focusedAgent ? [harness(focusedAgent)] : roots.filter(a => a.space === space.id).map(harness);
+  const focusedAgent = liveAgents.has(address) ? agents.get(address) : undefined;
+  const ownerIds = address => {
+    const agent = agents.get(address);
+    const ownerLabel = terminals.get(address)?.labels?.["herdr.space"];
+    const ownerId = ownerLabel && address.includes("/") ? `${address.split("/")[0]}/${ownerLabel}` : ownerLabel;
+    const tabs = [agent?.tab, ...data.panes.filter(p => p.terminal === address).map(p => p.tab)].filter(Boolean);
+    return [agent?.space, ownerId, ...data.spaces.filter(s => s.tabs?.some(t => tabs.includes(t.id))).map(s => s.id)].filter(Boolean);
+  };
+  const harnesses = focusedAgent ? [harness(focusedAgent)] : roots.filter(a => ownerIds(a.address).includes(space.id)).map(harness);
   const names = [...new Set(harnesses.map(h => h.name))];
   const label = names.join(" + ");
   const pane = address ? data.panes.find(p => p.terminal === address) : undefined;
-  const ownerLabel = terminals.get(address)?.labels?.["herdr.space"];
-  const ownerId = ownerLabel && address.includes("/") ? `${address.split("/")[0]}/${ownerLabel}` : ownerLabel;
-  const owner = data.spaces.find(s => s.id === focusedAgent?.space)
-    ?? data.spaces.find(s => s.tabs?.some(t => t.id === pane?.tab))
-    ?? data.spaces.find(s => s.id === ownerId);
+  const owners = address ? ownerIds(address) : [];
+  const parents = address ? ancestors(address) : [];
+  const candidates = [...owners, ...parents.flatMap(ownerIds)];
+  const patterns = config.privatePatterns ?? [];
+  const privateSpace = data.spaces.some(s => (s.id === space.id || candidates.includes(s.id)) && isPrivate(s.name, patterns))
+    || [address, ...parents].some(id => agents.get(id)?.space_name && isPrivate(agents.get(id).space_name, patterns));
+  const machine = address?.includes("/") ? address.split("/")[0] : null;
+  const borrowed = address && (data.focus?.shown || (data.focus?.pane === null && !pane) || terminals.get(address)?.parent || (space.machine !== undefined && machine !== space.machine));
+  const unresolvedOwner = candidates.some(id => !data.spaces.some(s => s.id === id)) || (borrowed && !owners.length);
   const branch = address ? pane?.branch || branchFallback : null;
-  const privateSpace = [space, owner].some(s => s && isPrivate(s.name, config.privatePatterns ?? []));
-  const branchLabel = privateSpace ? "" : text(branch, 48);
+  const branchLabel = privateSpace || unresolvedOwner ? "" : text(branch, 48);
   const workspace = privateSpace ? "Private workspace" : text(space.name, branchLabel ? 125 - Array.from(branchLabel).length : 128) || "Workspace";
   let details = branchLabel ? `${workspace} · ${branchLabel}` : workspace;
   if (details.length < 2) details = `In ${details}`;

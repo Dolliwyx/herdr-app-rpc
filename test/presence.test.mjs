@@ -39,7 +39,7 @@ test("only live reporting roots count, never missing or finished terminals", () 
   const data = fixture();
   data.terminals[0].state = "exited";
   data.terminals.splice(1, 1);
-  assert.match(buildActivity(data, config).state, /0\/2 agents active$/);
+  assert.match(buildActivity(data, config).state, /1\/3 agents active$/);
 });
 
 test("focused non-Git pane does not inherit another pane's branch", () => {
@@ -197,6 +197,84 @@ test("an unknown reported app wins over the program table", () => {
   const data = fixture();
   data.agents[0].app = "My harness";
   assert.equal(buildActivity(data, config).state, "My harness · 1/4 agents active");
+});
+
+test("new upstream harness names have no unconfirmed Discord artwork", () => {
+  for (const [key, name] of [["goose", "Goose"], ["omp", "oh-my-pi"], ["pig", "PiG"], ["dsh-tui", "dsh-tui"]]) {
+    const data = fixture();
+    data.agents[0].app = key;
+    const activity = buildActivity(data, config);
+    assert.equal(activity.state, `${name} · 1/4 agents active`);
+    assert.equal(activity.assets.small_image, undefined);
+    data.agents[0].app = null;
+    data.agents[0].program = { key };
+    assert.equal(buildActivity(data, config).state, activity.state);
+  }
+});
+
+test("a focused unkept descendant uses the terminal report and program", () => {
+  const data = fixture();
+  data.focus.shown = "wsl/child";
+  data.terminals.push({ address: "wsl/child", state: "live", parent: "wsl/t1", status: "working", report: { app: "goose" }, program: { key: "agent" } });
+  assert.equal(buildActivity(data, config).state, "Goose · 1/4 agents active");
+  data.terminals.at(-1).report = null;
+  data.terminals.at(-1).program = { key: "omp" };
+  assert.equal(buildActivity(data, config).state, "oh-my-pi · 1/4 agents active");
+});
+
+test("root counts follow live agent ancestry through shells, not mere parent links", () => {
+  const data = fixture();
+  data.terminals.push({ address: "wsl/shell", state: "live", parent: "wsl/t1" });
+  data.terminals[2].parent = "wsl/shell";
+  data.terminals[3].parent = "missing";
+  data.terminals[4].parent = "shell";
+  data.terminals.push({ address: "shell", state: "live" });
+  assert.match(buildActivity(data, config).state, /1\/4 agents active$/);
+  data.terminals[0].state = "finished";
+  assert.match(buildActivity(data, config).state, /1\/4 agents active$/);
+});
+
+test("all credible owner candidates participate in privacy checks", () => {
+  const data = fixture();
+  data.spaces[1] = { id: "wsl/private", name: "Personal", tabs: [{ id: "private-tab" }] };
+  data.terminals[0].labels = { "herdr.space": "private" };
+  assert.equal(buildActivity(data, config).details, "Private workspace");
+  delete data.terminals[0].labels;
+  data.panes[0].tab = "private-tab";
+  assert.equal(buildActivity(data, config).details, "Private workspace");
+  delete data.panes[0].tab;
+  data.agents[0].space_name = "Personal";
+  assert.equal(buildActivity(data, config).details, "Private workspace");
+});
+
+test("public child ownership does not override a private ancestor", () => {
+  const data = fixture();
+  data.spaces[1] = { id: "wsl/private", name: "Personal", tabs: [{ id: "private-tab" }] };
+  data.spaces[0].tabs = [{ id: "public-tab" }];
+  data.terminals[0].labels = { "herdr.space": "private" };
+  data.focus.shown = "wsl/child";
+  data.terminals.push({ address: "wsl/child", state: "live", parent: data.terminals[0].address });
+  data.panes.push({ terminal: "wsl/child", tab: "public-tab", branch: "secret" });
+  assert.equal(buildActivity(data, config).details, "Private workspace");
+  delete data.panes.at(-1).branch;
+  assert.equal(buildActivity(data, config, "secret").details, "Private workspace");
+});
+
+test("unresolved borrowed ownership suppresses native and fallback branches", () => {
+  const data = fixture();
+  data.focus.shown = "wsl/unknown";
+  data.terminals.push({ address: "wsl/unknown", state: "live" });
+  data.panes.push({ terminal: "wsl/unknown", branch: "secret" });
+  assert.equal(buildActivity(data, config).details, "herdr-app-rpc");
+  data.panes.pop();
+  assert.equal(buildActivity(data, config, "secret").details, "herdr-app-rpc");
+  assert.equal(buildActivity(data, { ...config, detailsTemplate: "{workspace} | {branch}" }, "secret").details, "herdr-app-rpc");
+  data.focus.shown = null;
+  data.terminals[0].labels = { "herdr.space": "unavailable" };
+  assert.equal(buildActivity(data, config).details, "herdr-app-rpc");
+  data.spaces[0].machine = null;
+  data.focus.terminal = "wsl/unknown";
+  assert.equal(buildActivity(data, config, "secret").details, "herdr-app-rpc");
 });
 
 test("validates config instead of interpreting invalid privacy/enable settings", () => {
