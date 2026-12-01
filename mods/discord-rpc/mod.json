@@ -1,1 +1,6 @@
-{ "place": "none", "title": "Discord presence", "overlay": { "kind": "dialog", "width": 560, "height": 760 } }
+{
+  "place": "none",
+  "title": "Discord presence",
+  "overlay": { "kind": "dialog", "width": 560, "height": 760 },
+  "palette": [{ "title": "Discord presence", "command": "mod.open", "args": { "name": "discord-rpc" }, "words": "rpc activity settings" }]
+}

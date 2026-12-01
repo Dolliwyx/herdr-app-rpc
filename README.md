@@ -32,15 +32,13 @@ Workspace and branch names are public on Discord. If you need to hide them, [set
    herdr-app check "$HOME/.config/herdr-app/mods/discord-rpc"
    ```
 
-3. Create an RPC pane beside the focused pane:
+3. With an existing terminal focused, open **Discord presence** from the command palette, or run:
 
    ```powershell
-   herdr-app do pane.split '{"direction":"right","mod":"discord-rpc","props":{"presenceHost":true}}'
+   herdr-app do mod.open --name discord-rpc
    ```
 
-   Keep only one RPC host pane per Herdr app home, including across windows. The command leaves your existing terminals in place.
-
-4. Once the RPC pane has loaded, click **Collapse to 0px** to reclaim the space.
+4. Click **Create RPC pane**. Settings creates and collapses the host beside your terminal, leaving your existing terminals in place. Keep only one RPC host pane per Herdr app home, including across windows. If upgrading an existing installation, visit the old host tab first and use **Go to RPC pane** rather than creating a second host.
 
 5. Open your Discord profile and check the activity.
 
@@ -54,7 +52,7 @@ After the pane loads, presence keeps updating across tab and layout changes. Kee
 
 ## Change your settings
 
-Open the settings dialog:
+Open **Discord presence** from the Herdr command palette (Herdr App 0.1.18 or later), or run:
 
 ```powershell
 herdr-app do mod.open --name discord-rpc
@@ -128,7 +126,7 @@ To check cleanup, close the RPC host pane. Presence normally clears immediately.
 1. Close the old RPC host pane.
 2. Wait for the helper to clear and exit. Allow at least 45 seconds after the last heartbeat, plus any in-flight clear timeout.
 3. Rerun the installer.
-4. Create a new RPC host pane with the install command above.
+4. Open **Discord presence** with a terminal focused, then click **Create RPC pane**.
 
 Your configuration stays intact. Opening settings alone does not reload a running helper's code.
 
